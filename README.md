@@ -19,7 +19,7 @@ Terraform creates a two-AZ VPC, public ALB and Fargate subnets, ECR repository, 
 
 Prerequisites: Terraform 1.10+, AWS CLI, Docker, and an AWS identity allowed to create the resources in `infra/`. No long-lived AWS keys are stored in GitHub.
 
-1. Create the `docker-cicd-ecs` GitHub repository under `nihalgupta061`. Copy its numeric repository ID into `github_repository_id` in the tfvars file. The example already contains this account's public login and owner ID. Repositories created after July 15, 2026 use immutable OIDC subject claims that include both numeric IDs.
+1. The example targets `nihalgupta061/docker-cicd-ecs` and already contains its numeric owner and repository IDs. If you fork or rename the repository, update all four GitHub identity fields. Repositories created after July 15, 2026 use immutable OIDC subject claims that include both numeric IDs.
 2. Copy `infra/terraform.tfvars.example` to `infra/terraform.tfvars` and review the GitHub identity values and region. Keep the private tfvars file out of Git.
    If the AWS account already has the `token.actions.githubusercontent.com` IAM OIDC provider, import it into this Terraform state before applying: `terraform import aws_iam_openid_connect_provider.github arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com`.
 3. Bootstrap ECR, build the first image, and then create the service:
