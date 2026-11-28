@@ -29,7 +29,16 @@ jobs:
 
   deploy:
     name: Deploy to ECS
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      vars.AWS_REGION != '' &&
+      vars.AWS_ACCOUNT_ID != '' &&
+      vars.AWS_ROLE_ARN != '' &&
+      vars.ECR_REPOSITORY != '' &&
+      vars.ECS_CLUSTER != '' &&
+      vars.ECS_SERVICE != '' &&
+      vars.TASK_DEFINITION != ''
     needs: verify
     runs-on: ubuntu-latest
     permissions:
