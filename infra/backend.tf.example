@@ -1,0 +1,13 @@
+# For shared/team use, configure a remote backend with encryption and state locking.
+# Copy this block into backend.tf and fill in the account-specific bucket/table.
+# Keep backend.tf out of version control.
+#
+# terraform {
+#   backend "s3" {
+#     bucket       = "YOUR_TERRAFORM_STATE_BUCKET"
+#     key          = "docker-cicd-ecs/terraform.tfstate"
+#     region       = "YOUR_STATE_BUCKET_REGION"
+#     encrypt      = true
+#     use_lockfile = true
+#   }
+# }

@@ -1,0 +1,10 @@
+aws_region           = "ap-south-1"
+name_prefix          = "docker-cicd"
+environment          = "demo"
+github_owner         = "nihalgupta061"
+github_owner_id      = "273325588"
+github_repository    = "docker-cicd-ecs"
+github_repository_id = "REPLACE_WITH_REPOSITORY_ID"
+
+# If this AWS account already has the GitHub OIDC provider, import it before apply:
+# terraform import aws_iam_openid_connect_provider.github arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com
