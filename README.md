@@ -49,7 +49,7 @@ Prerequisites: Terraform 1.10+, AWS CLI, Docker, and an AWS identity allowed to 
    | `ECS_SERVICE` | `ecs_service_name` output |
    | `TASK_DEFINITION` | `ecs_task_definition_family` output |
 
-5. Push to `main`. Pull requests run the tests and build the image but cannot assume the AWS role or deploy. A push to `main` performs the deployment.
+5. Push to `main`. Pull requests run the tests and build the image but cannot assume the AWS role or deploy. Until all seven repository variables above are set, pushes run CI and skip deployment. Once configured, a push to `main` performs the deployment.
 
 The trust policy is restricted to this repository, its numeric owner/repository IDs, and `main`. If GitHub Actions uses an environment or you change the default branch, update the Terraform trust subject and workflow together.
 
