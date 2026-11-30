@@ -66,26 +66,30 @@ docker build -t docker-cicd-ecs .
 docker run --rm -p 8000:8000 docker-cicd-ecs
 ```
 
-Open `http://localhost:8000/` or `http://localhost:8000/health`. From another terminal, `scripts/smoke_test.sh http://localhost:8000` checks health. The tests in `tests/` need Bash and `curl`; on Windows, run them in WSL.
+Open `http://localhost:8000/` or `http://localhost:8000/health`. From another terminal, `scripts/smoke_test.sh http://localhost:8000` checks health. The tests in `tests/` need Bash, `curl` and `jq`; on Windows, run them in WSL.
 
 ## Rollback
 
 Two checks protect a release. The workflow's smoke test stops an image that does not become healthy before it reaches AWS. After deployment starts, the ECS deployment circuit breaker restores the previous task definition if new tasks keep failing, and the workflow then fails because the new revision is not active.
 
-To demonstrate the ECS rollback after deploying, register a revision that points at a missing image and watch ECS reject it (default names shown):
+### Rollback drill
+
+After deploying, one command shows the ECS rollback and records it. It needs Bash, `curl`, `jq`, the AWS CLI with your region configured, and permission to manage the service and task definitions:
 
 ```bash
-aws ecs describe-task-definition --task-definition docker-cicd-task --query taskDefinition --output json \
-  | jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
-        | .containerDefinitions[0].image += "-missing"' > task-definition.json
-revision=$(aws ecs register-task-definition --cli-input-json file://task-definition.json \
-  --query taskDefinition.taskDefinitionArn --output text)
-aws ecs update-service --cluster docker-cicd-cluster --service docker-cicd-service --task-definition "$revision"
-aws ecs describe-services --cluster docker-cicd-cluster --services docker-cicd-service \
-  --query 'services[0].deployments[].[status,rolloutState,rolloutStateReason,taskDefinition]'
+scripts/rollback_drill.sh --url "$(terraform -chdir=infra output -raw load_balancer_url)"
 ```
 
-Expected result, not yet observed in this project: after several failed task starts the new deployment is marked `FAILED` and the service returns to the previous revision. Repeat the last command until then, and keep its output as evidence.
+The script:
+
+1. refuses to start unless the service is healthy, idle and has circuit-breaker rollback enabled, then asks you to type the service name;
+2. deploys a revision that points at a missing image;
+3. watches until ECS is back on the previous revision, checking `/health` along the way;
+4. writes `rollback-evidence-<time>.md` and deregisters the broken revision.
+
+If the rollback is not confirmed within 20 minutes, or you press Ctrl+C, it asks ECS to restore the previous revision. Set `ECS_CLUSTER` and `ECS_SERVICE` if you changed the default names.
+
+Expected result, not yet observed in this project: after several failed task starts the new deployment is marked `FAILED`, the service returns to the previous revision, and `/health` keeps returning 200. The script has been tested only against a stand-in AWS CLI. Commit the evidence file once you have a real one; it contains your account ID in the revision names.
 
 ## Costs and limits
 
@@ -100,7 +104,7 @@ The ALB and two continuously running Fargate tasks incur ongoing charges. This d
 ## Repository map
 
 - `app/`: Flask service and unit tests.
-- `scripts/`: first-time setup and smoke test.
+- `scripts/`: first-time setup, smoke test and rollback drill.
 - `tests/`: pipeline and script tests.
 - `.github/workflows/deploy.yml`: pull-request CI and main-branch deployment.
 - `infra/`: VPC, ALB, ECS, ECR, and GitHub OIDC role.
