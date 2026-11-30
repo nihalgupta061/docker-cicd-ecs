@@ -74,7 +74,7 @@ jobs:
       vars.ECS_CLUSTER != '' &&
       vars.ECS_SERVICE != '' &&
       vars.TASK_DEFINITION != ''
-    needs: verify
+    needs: [verify, terraform]
     runs-on: ubuntu-latest
     # One deployment at a time; never interrupt one that is in progress.
     concurrency:
