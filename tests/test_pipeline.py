@@ -19,7 +19,12 @@ def test_only_a_push_to_main_can_deploy():
 
     assert "github.event_name == 'push'" in condition
     assert "github.ref == 'refs/heads/main'" in condition
-    assert JOBS["deploy"]["needs"] == "verify"
+
+
+def test_nothing_deploys_unless_every_check_passes():
+    needs = JOBS["deploy"]["needs"]
+
+    assert sorted([needs] if isinstance(needs, str) else needs) == sorted(set(JOBS) - {"deploy"})
 
 
 def test_deploy_pushes_the_image_that_was_tested():
