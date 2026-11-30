@@ -82,12 +82,12 @@ scripts/rollback_drill.sh --url "$(terraform -chdir=infra output -raw load_balan
 
 The script:
 
-1. refuses to start unless the service is healthy, idle and has circuit-breaker rollback enabled, then asks you to type the service name;
+1. refuses to start unless the service is healthy, has finished its last deployment and has circuit-breaker rollback enabled, then asks you to type the service name;
 2. deploys a revision that points at a missing image;
 3. watches until ECS is back on the previous revision, checking `/health` along the way;
 4. writes `rollback-evidence-<time>.md` and deregisters the broken revision.
 
-If the rollback is not confirmed within 20 minutes, or you press Ctrl+C, it asks ECS to restore the previous revision. Set `ECS_CLUSTER` and `ECS_SERVICE` if you changed the default names.
+If the rollback is not confirmed within 20 minutes, or you press Ctrl+C, it asks ECS to restore the previous revision. It changes nothing if another release has taken over, or if it cannot read the service. Set `ECS_CLUSTER` and `ECS_SERVICE` if you changed the default names.
 
 Expected result, not yet observed in this project: after several failed task starts the new deployment is marked `FAILED`, the service returns to the previous revision, and `/health` keeps returning 200. The script has been tested only against a stand-in AWS CLI. Commit the evidence file once you have a real one; it contains your account ID in the revision names.
 

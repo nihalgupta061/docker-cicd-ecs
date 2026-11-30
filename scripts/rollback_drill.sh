@@ -31,8 +31,9 @@ describe() {
 
 service="$(describe)"
 if ! jq -e '.status == "ACTIVE" and .desiredCount > 0 and .runningCount == .desiredCount
-    and (.deployments | length) == 1' <<< "$service" > /dev/null; then
-  echo "Not starting: $service_name must be active, fully running and not mid-deployment." >&2
+    and (.deployments | length) == 1 and .deployments[0].rolloutState == "COMPLETED"' \
+  <<< "$service" > /dev/null; then
+  echo "Not starting: $service_name must be active, fully running and finished deploying." >&2
   exit 1
 fi
 if ! jq -e '.deploymentConfiguration.deploymentCircuitBreaker | .enable and .rollback' \
@@ -69,7 +70,14 @@ finish() {
     result="ECS rolled back to the previous revision."
     if [[ "$rolled_back" != true ]]; then
       result="Rollback was not confirmed."
-      if aws ecs update-service --cluster "$cluster" --service "$service_name" \
+      # Never overwrite a release that someone made while the drill was running.
+      current="$(describe | jq -r .taskDefinition)" || current=""
+      if [[ -z "$current" ]]; then
+        result+=" The service could not be read, so nothing was changed."
+        result+=" If it still uses $broken, set it back to $previous yourself."
+      elif [[ "$current" != "$broken" && "$current" != "$previous" ]]; then
+        result+=" Another release took over ($current), so nothing was changed."
+      elif aws ecs update-service --cluster "$cluster" --service "$service_name" \
         --task-definition "$previous" > /dev/null; then
         result+=" The script asked ECS to restore the previous revision."
       else
