@@ -22,10 +22,45 @@ jobs:
           python-version: "3.12"
       - name: Install test dependencies
         run: python -m pip install -r app/requirements-dev.txt
-      - name: Run unit tests
-        run: python -m pytest app
+      - name: Run tests
+        run: python -m pytest app tests
+      - name: Check shell scripts
+        run: shellcheck scripts/*.sh
       - name: Build container image
-        run: docker build --tag docker-cicd-ecs:${{ github.sha }} .
+        run: docker build --tag "docker-cicd-ecs:$GITHUB_SHA" .
+      - name: Run the image and smoke test it
+        run: |
+          docker run --detach --name smoke --publish 8000:8000 \
+            --env APP_VERSION="$GITHUB_SHA" "docker-cicd-ecs:$GITHUB_SHA"
+          trap 'docker logs smoke; docker rm --force smoke' EXIT
+          scripts/smoke_test.sh http://127.0.0.1:8000 "$GITHUB_SHA"
+      - name: Save the tested image
+        run: docker save "docker-cicd-ecs:$GITHUB_SHA" | gzip > image.tar.gz
+      - name: Upload the tested image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar.gz
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  terraform:
+    name: Check Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - name: Check formatting and validity
+        working-directory: infra
+        run: |
+          terraform fmt -check -diff
+          terraform init -backend=false -input=false
+          terraform validate
 
   deploy:
     name: Deploy to ECS
@@ -39,8 +74,12 @@ jobs:
       vars.ECS_CLUSTER != '' &&
       vars.ECS_SERVICE != '' &&
       vars.TASK_DEFINITION != ''
-    needs: verify
+    needs: [verify, terraform]
     runs-on: ubuntu-latest
+    # One deployment at a time; never interrupt one that is in progress.
+    concurrency:
+      group: deploy-ecs
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -53,8 +92,12 @@ jobs:
       ECS_SERVICE: ${{ vars.ECS_SERVICE }}
       TASK_DEFINITION: ${{ vars.TASK_DEFINITION }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download the tested image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Load the tested image
+        run: docker load --input image.tar.gz
       - name: Configure AWS credentials with OIDC
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
@@ -64,13 +107,13 @@ jobs:
       - name: Log in to Amazon ECR
         id: ecr
         uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
-      - name: Build and push immutable image
+      - name: Push the tested image under an immutable tag
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}-${{ github.run_attempt }}
         run: |
           image="$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-          docker build --tag "$image" .
+          docker tag "docker-cicd-ecs:$GITHUB_SHA" "$image"
           docker push "$image"
           echo "IMAGE_URI=$image" >> "$GITHUB_ENV"
       - name: Load current task definition
@@ -88,6 +131,8 @@ jobs:
           task-definition: task-definition.json
           container-name: web
           image: ${{ env.IMAGE_URI }}
+          environment-variables: |
+            APP_VERSION=${{ github.sha }}
       - name: Deploy and wait for ECS stability
         id: deploy
         uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2.6.4

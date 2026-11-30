@@ -1,15 +1,16 @@
 # Dockerized CI/CD Pipeline on AWS ECS
 
-A small Python service with a repeatable build and deployment path: GitHub Actions runs the test suite, builds an immutable Docker image, pushes it to Amazon ECR, and deploys it to Amazon ECS Fargate behind an Application Load Balancer. ECS health checks and its deployment circuit breaker roll a failed release back to the last completed deployment.
+A small Python service with a repeatable build and deployment path: GitHub Actions runs the test suite, builds a Docker image once, smoke tests it, pushes that same image to Amazon ECR, and deploys it to Amazon ECS Fargate behind an Application Load Balancer. ECS health checks and its deployment circuit breaker roll a failed release back to the last completed deployment.
 
 ## Architecture
 
 ```text
 GitHub push to main
-  -> tests + Docker build
+  -> tests + Docker build + smoke test of the running container
+  -> the tested image, passed to the deploy job as a workflow artifact
   -> GitHub Actions OIDC role (short-lived credentials)
   -> ECR image tagged with the commit SHA
-  -> ECS Fargate rolling deployment
+  -> ECS Fargate rolling deployment (APP_VERSION = commit SHA)
   -> ALB health checks / ECS rollback on failed deployment
 ```
 
@@ -36,6 +37,8 @@ Prerequisites: Terraform 1.10+, AWS CLI, Docker, and an AWS identity allowed to 
    terraform -chdir=infra apply
    ```
 
+   In Bash, `scripts/bootstrap.sh` runs the same steps and skips the image push if the tag already exists.
+
    Terraform uses the `bootstrap` image only to start the initial ECS service. Subsequent workflow deployments use the Git commit SHA plus workflow attempt number as an immutable image tag, so a rerun of the same commit can also be deployed.
 4. Add these **repository variables** in Settings → Secrets and variables → Actions. Values come from `terraform -chdir=infra output`:
 
@@ -49,7 +52,7 @@ Prerequisites: Terraform 1.10+, AWS CLI, Docker, and an AWS identity allowed to 
    | `ECS_SERVICE` | `ecs_service_name` output |
    | `TASK_DEFINITION` | `ecs_task_definition_family` output |
 
-5. Push to `main`. Pull requests run the tests and build the image but cannot assume the AWS role or deploy. Until all seven repository variables above are set, pushes run CI and skip deployment. Once configured, a push to `main` performs the deployment.
+5. Push to `main`. Pull requests run the tests, build and smoke test the image, and check Terraform, but cannot assume the AWS role or deploy. Until all seven repository variables above are set, pushes run CI and skip deployment. Once configured, a push to `main` performs the deployment.
 
 The trust policy is restricted to this repository, its numeric owner/repository IDs, and `main`. If GitHub Actions uses an environment or you change the default branch, update the Terraform trust subject and workflow together.
 
@@ -58,12 +61,35 @@ The trust policy is restricted to this repository, its numeric owner/repository 
 ```bash
 python -m venv .venv
 python -m pip install -r app/requirements-dev.txt
-python -m pytest app
+python -m pytest app tests
 docker build -t docker-cicd-ecs .
 docker run --rm -p 8000:8000 docker-cicd-ecs
 ```
 
-Open `http://localhost:8000/` or `http://localhost:8000/health`.
+Open `http://localhost:8000/` or `http://localhost:8000/health`. From another terminal, `scripts/smoke_test.sh http://localhost:8000` checks health. The tests in `tests/` need Bash, `curl` and `jq`; on Windows, run them in WSL.
+
+## Rollback
+
+Two checks protect a release. The workflow's smoke test stops an image that does not become healthy before it reaches AWS. After deployment starts, the ECS deployment circuit breaker restores the previous task definition if new tasks keep failing, and the workflow then fails because the new revision is not active.
+
+### Rollback drill
+
+After deploying, one command shows the ECS rollback and records it. It needs Bash, `curl`, `jq`, the AWS CLI with your region configured, and permission to manage the service and task definitions:
+
+```bash
+scripts/rollback_drill.sh --url "$(terraform -chdir=infra output -raw load_balancer_url)"
+```
+
+The script:
+
+1. refuses to start unless the service is healthy, has finished its last deployment and has circuit-breaker rollback enabled, then asks you to type the service name;
+2. deploys a revision that points at a missing image;
+3. watches until ECS is back on the previous revision, checking `/health` along the way;
+4. writes `rollback-evidence-<time>.md` and deregisters the broken revision.
+
+If the rollback is not confirmed within 20 minutes, or you press Ctrl+C, it asks ECS to restore the previous revision. It changes nothing if another release has taken over, or if it cannot read the service. Set `ECS_CLUSTER` and `ECS_SERVICE` if you changed the default names.
+
+Expected result, not yet observed in this project: after several failed task starts the new deployment is marked `FAILED`, the service returns to the previous revision, and `/health` keeps returning 200. The script has been tested only against a stand-in AWS CLI. Commit the evidence file once you have a real one; it contains your account ID in the revision names.
 
 ## Costs and limits
 
@@ -78,5 +104,7 @@ The ALB and two continuously running Fargate tasks incur ongoing charges. This d
 ## Repository map
 
 - `app/`: Flask service and unit tests.
+- `scripts/`: first-time setup, smoke test and rollback drill.
+- `tests/`: pipeline and script tests.
 - `.github/workflows/deploy.yml`: pull-request CI and main-branch deployment.
 - `infra/`: VPC, ALB, ECS, ECR, and GitHub OIDC role.
