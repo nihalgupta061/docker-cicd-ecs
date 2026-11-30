@@ -11,6 +11,7 @@ import pytest
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "rollback_drill.sh"
 OLD = "arn:aws:ecs:r:1:task-definition/docker-cicd-task:4"
 NEW = "arn:aws:ecs:r:1:task-definition/docker-cicd-task:5"
+OTHER = "arn:aws:ecs:r:1:task-definition/docker-cicd-task:6"
 
 # After the broken revision is deployed, a "recovers" service shows the failure
 # and then the rollback. A "stuck" service stays on the broken revision.
@@ -45,6 +46,10 @@ if action == "describe-services":
         deployments = [deployment("{OLD}", "IN_PROGRESS"), deployment("{NEW}", "FAILED", 3)]
     if scenario == "mid-deployment":
         deployments = deployments * 2
+    if scenario == "unfinished":
+        deployments = [deployment("{OLD}", "IN_PROGRESS")]
+    if scenario == "taken-over" and deployed and polls >= 1:
+        current, deployments = "{OTHER}", [deployment("{OTHER}", "IN_PROGRESS")]
     print(json.dumps({{"services": [{{
         "status": "ACTIVE", "desiredCount": 2, "runningCount": 2, "taskDefinition": current,
         "deployments": deployments,
@@ -130,7 +135,16 @@ def test_restores_the_previous_revision_if_ecs_does_not(drill):
     assert f"--task-definition {OLD}\necs deregister" in calls
 
 
-@pytest.mark.parametrize("scenario", ["no-rollback", "mid-deployment"])
+def test_never_overwrites_a_release_made_during_the_drill(drill):
+    result, calls, evidence = drill("taken-over", "--yes", timeout="1")
+
+    assert result.returncode != 0
+    assert "Another release took over" in evidence
+    updates = [line for line in calls.splitlines() if line.startswith("ecs update-service")]
+    assert [line.split()[-1] for line in updates] == [NEW]
+
+
+@pytest.mark.parametrize("scenario", ["no-rollback", "mid-deployment", "unfinished"])
 def test_refuses_to_start_on_an_unsafe_service(drill, scenario):
     result, calls, evidence = drill(scenario, "--yes")
 
