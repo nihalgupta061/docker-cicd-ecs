@@ -72,6 +72,8 @@ Open `http://localhost:8000/` or `http://localhost:8000/health`. From another te
 
 Two checks protect a release. The workflow's smoke test stops an image that does not become healthy before it reaches AWS. After deployment starts, the ECS deployment circuit breaker restores the previous task definition if new tasks keep failing, and the workflow then fails because the new revision is not active.
 
+`tests/test_pipeline.py` fails if the circuit breaker or its rollback is switched off, if the workflow stops failing after a rollback, or if the deploy role can be assumed from another branch, can act on another service, or uses wildcard actions.
+
 ### Rollback drill
 
 After deploying, one command shows the ECS rollback and records it. It needs Bash, `curl`, `jq`, the AWS CLI with your region configured, and permission to manage the service and task definitions:
