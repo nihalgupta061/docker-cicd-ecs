@@ -37,6 +37,13 @@ def policy_statements(document):
     return statements
 
 
+def grants(statement):
+    """(actions, resources) of one policy statement, as sets of the text written in main.tf."""
+    actions = re.findall(r'"([^"]+)"', re.search(r"actions\s*=\s*\[(.*?)\]", statement, re.S).group(1))
+    resources = re.search(r"resources\s*=\s*\[(.*?)\]", statement, re.S).group(1).split(",")
+    return set(actions), {resource.strip() for resource in resources if resource.strip()}
+
+
 def commands(job):
     return "\n".join(step.get("run", "") for step in JOBS[job]["steps"])
 
@@ -100,12 +107,16 @@ def test_the_workflow_fails_when_ecs_rolled_the_release_back():
     assert "steps.deploy.outputs.task-definition-arn" in check["env"]["EXPECTED_TASK_DEFINITION"]
     assert re.search(r'!=\s*"\$EXPECTED_TASK_DEFINITION"', check["run"])
     assert "exit 1" in check["run"]
+    for step in (steps[deploy], check):
+        assert "continue-on-error" not in step and "if" not in step, step["name"]
+    assert "continue-on-error" not in JOBS["deploy"]
 
 
 def test_only_the_main_branch_of_this_repository_can_assume_the_deploy_role():
     subject = re.search(r'github_subject\s*=\s*"([^"]+)"', MAIN_TF).group(1)
     trust = block('data "aws_iam_policy_document" "github_assume_role"')
 
+    assert len(re.findall(r"\bstatement\s*\{", trust)) == 1, "a second statement could trust another branch"
     assert subject.endswith(":ref:refs/heads/main") and "*" not in subject
     assert "${var.github_owner_id}" in subject and "${var.github_repository_id}" in subject
     assert 'actions = ["sts:AssumeRoleWithWebIdentity"]' in trust
@@ -116,19 +127,25 @@ def test_only_the_main_branch_of_this_repository_can_assume_the_deploy_role():
     assert "values   = [local.github_subject]" in trust
 
 
-def test_the_deploy_role_has_no_wildcard_actions_and_few_wildcard_resources():
+def test_the_deploy_role_can_do_exactly_these_things():
     statements = policy_statements("github_deploy")
-    wildcard_resources = {sid for sid, body in statements.items() if re.search(r'resources\s*=\s*\["\*"\]', body)}
+    pushing = {
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:CompleteLayerUpload",
+        "ecr:InitiateLayerUpload",
+        "ecr:PutImage",
+        "ecr:UploadLayerPart",
+    }
 
-    actions = [
-        action
-        for body in statements.values()
-        for action in re.findall(r'"([^"]+)"', re.search(r"actions\s*=\s*\[(.*?)\]", body, re.S).group(1))
-    ]
-
-    assert len(actions) >= 10 and not [action for action in actions if "*" in action]
-    # These ECR and ECS calls do not accept a resource in an IAM policy.
-    assert wildcard_resources == {"GetEcrAuthorizationToken", "RegisterAndReadTaskDefinitions"}
+    # The two statements on "*" are ECR and ECS calls that do not accept a resource in an IAM policy.
+    assert {sid: grants(body) for sid, body in statements.items()} == {
+        "GetEcrAuthorizationToken": ({"ecr:GetAuthorizationToken"}, {'"*"'}),
+        "PushImagesToOneRepository": (pushing, {"aws_ecr_repository.app.arn"}),
+        "RegisterAndReadTaskDefinitions": ({"ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition"}, {'"*"'}),
+        "DeployOneService": ({"ecs:DescribeServices", "ecs:UpdateService"}, {"aws_ecs_service.app.id"}),
+        "PassOnlyEcsTaskRoles": ({"iam:PassRole"}, {"aws_iam_role.task_execution.arn", "aws_iam_role.task.arn"}),
+    }
     assert 'variable = "iam:PassedToService"' in statements["PassOnlyEcsTaskRoles"]
     assert 'values   = ["ecs-tasks.amazonaws.com"]' in statements["PassOnlyEcsTaskRoles"]
 
@@ -141,6 +158,9 @@ def test_containers_accept_traffic_only_from_the_load_balancer():
         MAIN_TF,
     )
 
+    service = block('resource "aws_ecs_service" "app"')
+
+    assert re.search(r"security_groups\s*=\s*\[aws_security_group\.app\.id\]", service), "the service may attach only the app group"
     assert "ingress" not in app_group
     assert "referenced_security_group_id = aws_security_group.alb.id" in rule
     assert "cidr_ipv4" not in rule and "cidr_ipv6" not in rule
