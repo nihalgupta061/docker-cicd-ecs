@@ -165,3 +165,9 @@ def test_containers_accept_traffic_only_from_the_load_balancer():
     assert "referenced_security_group_id = aws_security_group.alb.id" in rule
     assert "cidr_ipv4" not in rule and "cidr_ipv6" not in rule
     assert len(ingress_rules_for_app) == 1
+
+
+def test_old_tasks_drain_quickly_so_releases_and_rollbacks_are_not_held_up():
+    target_group = block('resource "aws_lb_target_group" "app"')
+
+    assert re.search(r"^\s*deregistration_delay\s*=\s*30$", target_group, re.MULTILINE)

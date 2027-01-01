@@ -107,6 +107,8 @@ resource "aws_lb" "app" {
   security_groups    = [aws_security_group.alb.id]
   subnets            = [for subnet in aws_subnet.public : subnet.id]
 
+  drop_invalid_header_fields = true
+
   tags = { Name = "${var.name_prefix}-alb" }
 }
 
@@ -116,6 +118,10 @@ resource "aws_lb_target_group" "app" {
   protocol    = "HTTP"
   target_type = "ip"
   vpc_id      = aws_vpc.main.id
+
+  # Requests here take milliseconds. The 300-second default would hold up every
+  # release and rollback while old tasks drain.
+  deregistration_delay = 30
 
   health_check {
     enabled             = true
