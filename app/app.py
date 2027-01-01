@@ -12,7 +12,7 @@ def create_app() -> Flask:
     def index():
         return jsonify(
             service="docker-cicd-ecs",
-            message="Deployed through GitHub Actions and Amazon ECS.",
+            message="Demo service for a CI/CD pipeline to Amazon ECS.",
             version=os.getenv("APP_VERSION", "local"),
         )
 
