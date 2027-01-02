@@ -11,7 +11,9 @@ flowchart TD
     V --> D{push to main and<br/>AWS variables set?}
     T --> D
     D -->|yes| O[assume AWS role with OIDC] --> E[push the tested image to ECR] --> R[ECS rolling update]
-    R -->|new tasks healthy| OK[release complete]
+    R -->|new tasks healthy| L{live URL answers with<br/>the new version?}
+    L -->|yes| OK[release complete]
+    L -->|no| BACK[restore the previous revision] --> F
     R -->|new tasks keep failing| RB[circuit breaker restores<br/>the previous revision] --> F[workflow fails]
 ```
 
@@ -42,6 +44,7 @@ python -m pytest app tests
 | Tests or shell checks fail, or the container never becomes healthy | The deploy job does not start. |
 | New tasks cannot start or keep failing health checks in AWS | ECS deployment circuit breaker restores the previous task definition. |
 | ECS rolled back | The workflow compares the active revision with the new one and fails, so the failure is visible. |
+| Tasks are healthy, but the load balancer does not serve the new version at `/` | If `APP_URL` is set, the workflow restores the previous revision and fails. |
 
 ## Design decisions
 
@@ -94,6 +97,7 @@ Prerequisites: Terraform 1.10+, AWS CLI, Docker, and an AWS identity allowed to 
    | `ECS_CLUSTER` | `ecs_cluster_name` output |
    | `ECS_SERVICE` | `ecs_service_name` output |
    | `TASK_DEFINITION` | `ecs_task_definition_family` output |
+   | `APP_URL` (optional) | `load_balancer_url` output. Turns on the check of the live service after each release. |
 
 5. Push to `main`. Pull requests run the tests, build and smoke test the image, and check Terraform, but cannot assume the AWS role or deploy. Until all seven repository variables above are set, pushes run CI and skip deployment. Once configured, a push to `main` performs the deployment.
 
@@ -129,7 +133,7 @@ The load balancer, two Fargate tasks, public IPv4 addresses, Container Insights 
 ## Known limits
 
 - HTTP only. Production needs a domain, an ACM certificate and an HTTPS listener.
-- Rollback covers tasks that fail to start or fail health checks. A release that is healthy but behaves wrongly is not detected; that would need a post-deploy check or CloudWatch deployment alarms.
+- The live check calls `/health` and `/` once, right after the release. Faults that appear later, or on other paths, need CloudWatch deployment alarms.
 - Terraform state is local. A team needs a remote, encrypted, locked backend.
 - **Not deployed:** nothing has been applied to an AWS account, so the deploy job and rollback have not run against AWS.
 

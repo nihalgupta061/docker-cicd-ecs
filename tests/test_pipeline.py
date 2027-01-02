@@ -1,7 +1,9 @@
 """Static checks on the workflow and the deploy role. Nothing here talks to AWS."""
 
+import os
 import pathlib
 import re
+import subprocess
 
 import yaml
 
@@ -171,3 +173,53 @@ def test_old_tasks_drain_quickly_so_releases_and_rollbacks_are_not_held_up():
     target_group = block('resource "aws_lb_target_group" "app"')
 
     assert re.search(r"^\s*deregistration_delay\s*=\s*30$", target_group, re.MULTILINE)
+
+
+def deploy_step(name):
+    return next(step for step in JOBS["deploy"]["steps"] if step.get("name") == name)
+
+
+def run_step(step, tmp_path, **environment):
+    """Run a step's script as Actions does, with an `aws` that records its calls."""
+    fake = tmp_path / "aws"
+    fake.write_text('#!/usr/bin/env bash\necho "$*" >> "$CALLS"\necho "${ANSWER:-}"\n')
+    fake.chmod(0o755)
+    calls = tmp_path / "calls"
+    calls.touch()
+    environment = {"ECS_CLUSTER": "c", "ECS_SERVICE": "s", "CALLS": str(calls), **environment}
+    environment["PATH"] = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+    subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], env={**os.environ, **environment}, check=True)
+    return calls.read_text().splitlines()
+
+
+def test_the_live_service_is_checked_after_every_release():
+    steps = JOBS["deploy"]["steps"]
+    names = [step.get("name") for step in steps]
+    live = deploy_step("Smoke test the live service")
+
+    assert any("actions/checkout" in step.get("uses", "") for step in steps), "the script must be on the runner"
+    assert names.index("Fail the workflow if ECS rolled back") < names.index("Smoke test the live service")
+    assert live["if"] == "env.APP_URL != ''"
+    assert 'scripts/smoke_test.sh "$APP_URL" "$GITHUB_SHA"' in live["run"]
+    assert "continue-on-error" not in live
+
+
+def test_the_running_release_is_recorded_before_the_new_one_is_deployed(tmp_path):
+    names = [step.get("name") for step in JOBS["deploy"]["steps"]]
+    output = tmp_path / "output"
+
+    run_step(deploy_step("Remember the running release"), tmp_path, ANSWER="arn:task:4", GITHUB_OUTPUT=str(output))
+
+    assert names.index("Remember the running release") < names.index("Deploy and wait for ECS stability")
+    assert output.read_text() == "task-definition=arn:task:4\n"
+
+
+def test_a_release_that_fails_the_live_check_is_replaced_by_the_previous_one(tmp_path):
+    restore = deploy_step("Restore the previous release")
+
+    calls = run_step(restore, tmp_path, PREVIOUS_TASK_DEFINITION="arn:task:4")
+
+    assert restore["if"] == "failure() && steps.live.outcome == 'failure'"
+    assert restore["env"]["PREVIOUS_TASK_DEFINITION"] == "${{ steps.previous.outputs.task-definition }}"
+    assert calls[0] == "ecs update-service --cluster c --service s --task-definition arn:task:4"
+    assert calls[1] == "ecs wait services-stable --cluster c --services s"
